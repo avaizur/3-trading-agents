@@ -319,13 +319,28 @@ def discover_products(
     *,
     max_products: int = 20,
     request_pause_seconds: float = 0.15,
+    time_budget_seconds: float = 60,
+    progress: dict | None = None,
 ) -> list[DiscoveredSupplierProduct]:
     """Discover a bounded conservative batch from public Go Dropship pages."""
+
+    deadline = time.monotonic() + time_budget_seconds
+    if progress is not None:
+        progress.update(partial=False, stop_reason=None)
+
+    def budget_exhausted():
+        # Leave room for one bounded fetch and the inter-request pause.
+        exhausted = deadline - time.monotonic() <= 10 + request_pause_seconds
+        if exhausted and progress is not None:
+            progress.update(partial=True, stop_reason="DISCOVERY_TIME_BUDGET")
+        return exhausted
 
     candidate_links: list[str] = []
     seen_links: set[str] = set()
 
     for source_url in SOURCE_URLS:
+        if budget_exhausted():
+            break
         try:
             page = _fetch(source_url)
         except Exception:
@@ -342,6 +357,8 @@ def discover_products(
     # Bound network work. We do not crawl the whole site.
     for link in candidate_links[:80]:
         if len(products) >= max_products:
+            break
+        if budget_exhausted():
             break
 
         try:

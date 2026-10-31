@@ -1,6 +1,8 @@
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 
 HANDLER_PATH = (
     Path(__file__).parents[2]
@@ -112,3 +114,72 @@ def test_summary_handles_no_approvals():
 
     assert result["subject"] == "3 Trading Agents - 0 approvals waiting"
     assert "No new approval links require action today." in result["message"]
+
+
+def test_summary_reports_failure_and_retains_completed_results():
+    result = module.build_summary({
+        "failure": {"Error": "States.Timeout", "Cause": "internal details"},
+        "discovery": {"Payload": {"discovered": 7, "imported": 2}},
+    })
+    assert "FAILED" in result["subject"]
+    assert "Run status: FAILED" in result["message"]
+    assert "States.Timeout" in result["message"]
+    assert "Later stages were skipped" in result["message"]
+    assert "Products discovered: 7" in result["message"]
+    assert "internal details" not in result["message"]
+
+
+def test_summary_reports_partial_discovery_and_watch():
+    result = module.build_summary({
+        "discovery": {"Payload": {"partial": True}},
+        "watch": {"watch": {"partial": True}},
+    })
+    assert "PARTIAL" in result["subject"]
+    assert "discovery: partial completion" in result["message"]
+    assert "watch: partial completion" in result["message"]
+
+
+def test_summary_success_status():
+    result = module.build_summary({})
+    assert "Run status: SUCCESS" in result["message"]
+
+
+@pytest.mark.parametrize("reason", [
+    "Unable to read current eBay quantity: ValueError",
+    "eBay quantity update failed: inventory unavailable",
+])
+def test_summary_reports_replenishment_errors_as_partial_and_preserves_results(reason):
+    result = module.build_summary({
+        "discovery": {"Payload": {"discovered": 7, "imported": 2}},
+        "watch": {"watch": {"watch_counts": {"PASS": 3}}},
+        "replenishment": {"replenishment": {
+            "checked": 2,
+            "results": [
+                {"sku": "LIVE-1", "status": "IN_STOCK"},
+                {"sku": "LIVE-2", "status": "ERROR", "reason": reason},
+            ],
+        }},
+    })
+
+    assert "PARTIAL" in result["subject"]
+    assert "Run status: PARTIAL" in result["message"]
+    assert "Products discovered: 7" in result["message"]
+    assert "New supplier products imported: 2" in result["message"]
+    assert "Market PASS: 3" in result["message"]
+    assert "Live listings checked: 2" in result["message"]
+    assert "LIVE-1: In stock" in result["message"]
+    assert f"LIVE-2: WARNING - ERROR: {reason}" in result["message"]
+    assert "Attention: 1 live listing could not be safely replenished." in result["message"]
+
+
+def test_workflow_failure_takes_precedence_over_replenishment_error():
+    result = module.build_summary({
+        "failure": {"Error": "States.Timeout"},
+        "replenishment": {"replenishment": {
+            "results": [{"sku": "LIVE-1", "status": "ERROR", "reason": "Update failed"}],
+        }},
+    })
+
+    assert "FAILED" in result["subject"]
+    assert "Run status: FAILED" in result["message"]
+    assert "LIVE-1: WARNING - ERROR: Update failed" in result["message"]

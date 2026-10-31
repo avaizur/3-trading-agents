@@ -207,6 +207,12 @@ resource "aws_sfn_state_machine" "commerce_daily_watch" {
         Type     = "Task"
         Resource = "arn:aws:states:::lambda:invoke"
 
+        Catch = [{
+          ErrorEquals = ["States.ALL"]
+          ResultPath  = "$.failure"
+          Next        = "FormatDailySummary"
+        }]
+
         Parameters = {
           FunctionName = "arn:aws:lambda:eu-west-2:${data.aws_caller_identity.commerce_current.account_id}:function:${var.project_name}-commerce-supplier-discovery"
           Payload = {
@@ -221,6 +227,12 @@ resource "aws_sfn_state_machine" "commerce_daily_watch" {
       RunCommerceWatch = {
         Type     = "Task"
         Resource = "arn:aws:states:::lambda:invoke"
+
+        Catch = [{
+          ErrorEquals = ["States.ALL"]
+          ResultPath  = "$.failure"
+          Next        = "FormatDailySummary"
+        }]
 
         Parameters = {
           FunctionName = "arn:aws:lambda:eu-west-2:${data.aws_caller_identity.commerce_current.account_id}:function:${var.project_name}-commerce-watch"
@@ -241,6 +253,12 @@ resource "aws_sfn_state_machine" "commerce_daily_watch" {
         Type     = "Task"
         Resource = "arn:aws:states:::lambda:invoke"
 
+        Catch = [{
+          ErrorEquals = ["States.ALL"]
+          ResultPath  = "$.failure"
+          Next        = "FormatDailySummary"
+        }]
+
         Parameters = {
           FunctionName = "arn:aws:lambda:eu-west-2:${data.aws_caller_identity.commerce_current.account_id}:function:${var.project_name}-commerce-replenishment"
           Payload = {
@@ -259,6 +277,18 @@ resource "aws_sfn_state_machine" "commerce_daily_watch" {
       FormatDailySummary = {
         Type     = "Task"
         Resource = "arn:aws:states:::lambda:invoke"
+
+        Retry = [{
+          ErrorEquals     = ["States.TaskFailed", "States.Timeout"]
+          IntervalSeconds = 2
+          MaxAttempts     = 2
+          BackoffRate     = 2
+        }]
+        Catch = [{
+          ErrorEquals = ["States.ALL"]
+          ResultPath  = "$.summary_failure"
+          Next        = "SendFallbackSummary"
+        }]
 
         Parameters = {
           FunctionName = "arn:aws:lambda:eu-west-2:${data.aws_caller_identity.commerce_current.account_id}:function:${var.project_name}-commerce-daily-summary"
@@ -282,6 +312,31 @@ resource "aws_sfn_state_machine" "commerce_daily_watch" {
           "Subject.$" = "$.summary.summary.subject"
           "Message.$" = "$.summary.summary.message"
         }
+
+        Retry = [{
+          ErrorEquals     = ["States.TaskFailed", "States.Timeout"]
+          IntervalSeconds = 2
+          MaxAttempts     = 3
+          BackoffRate     = 2
+        }]
+
+        End = true
+      }
+
+      SendFallbackSummary = {
+        Type     = "Task"
+        Resource = "arn:aws:states:::sns:publish"
+        Parameters = {
+          TopicArn = aws_sns_topic.commerce_daily_watch.arn
+          Subject  = "3 Trading Agents - Daily Commerce Watch summary failed"
+          Message  = "Daily Commerce Watch could not format its summary. Processing may be incomplete. Review the workflow execution before taking action; all business safeguards and human approvals still apply."
+        }
+        Retry = [{
+          ErrorEquals     = ["States.TaskFailed", "States.Timeout"]
+          IntervalSeconds = 2
+          MaxAttempts     = 3
+          BackoffRate     = 2
+        }]
 
         End = true
       }

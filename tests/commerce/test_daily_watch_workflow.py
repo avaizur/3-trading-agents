@@ -1,0 +1,65 @@
+"""Evaluate the actual Terraform definition locally; never initialize providers."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+
+@pytest.fixture(scope="module")
+def states(tmp_path_factory):
+    terraform = shutil.which("terraform")
+    if not terraform:
+        pytest.skip("Terraform is required to evaluate the workflow definition")
+    source = (Path(__file__).parents[2] / "infra/terraform/commerce_serverless.tf").read_text()
+    expression = 'jsonencode(' + source.split('definition = jsonencode(', 1)[1].split('\n  })', 1)[0] + '\n})'
+    expression = expression.replace('${var.project_name}', 'test')
+    expression = expression.replace('${data.aws_caller_identity.commerce_current.account_id}', '123456789012')
+    expression = expression.replace('aws_sns_topic.commerce_daily_watch.arn', '"arn:aws:sns:eu-west-2:123456789012:test"')
+    directory = tmp_path_factory.mktemp("workflow")
+    (directory / "main.tf").write_text("locals {\nworkflow = " + expression + "\n}\n")
+    # No backend or provider configuration; evaluate only a local value.
+    result = subprocess.run(
+        [terraform, "console"], input='local.workflow\n',
+        cwd=directory, text=True, capture_output=True, check=True,
+    )
+    return json.loads(json.loads(result.stdout))["States"]
+
+
+def test_success_path_reaches_notification(states):
+    name = "DiscoverSupplierProducts"
+    visited = []
+    while True:
+        visited.append(name)
+        state = states[name]
+        if state.get("End"):
+            break
+        name = state["Next"]
+    assert visited == ["DiscoverSupplierProducts", "RunCommerceWatch", "RunReplenishment",
+                       "FormatDailySummary", "SendDailySummary"]
+
+
+@pytest.mark.parametrize("name", ["DiscoverSupplierProducts", "RunCommerceWatch", "RunReplenishment"])
+def test_business_failure_preserves_results_and_reaches_summary(states, name):
+    state = states[name]
+    assert "Retry" not in state  # Do not repeat marketplace side effects.
+    assert state["Catch"] == [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.failure",
+                               "Next": "FormatDailySummary"}]
+    assert states[state["Catch"][0]["Next"]]["Next"] == "SendDailySummary"
+
+
+def test_formatter_failure_has_independent_notification(states):
+    formatter = states["FormatDailySummary"]
+    assert formatter["Retry"][0]["MaxAttempts"] == 2
+    assert formatter["Catch"][0]["ErrorEquals"] == ["States.ALL"]
+    fallback = states[formatter["Catch"][0]["Next"]]
+    assert fallback["Resource"] == "arn:aws:states:::sns:publish"
+    assert "Message" in fallback["Parameters"]  # No dependency on formatter output.
+    assert fallback["End"] is True
+
+
+@pytest.mark.parametrize("name", ["SendDailySummary", "SendFallbackSummary"])
+def test_notifications_retry_transient_failures(states, name):
+    assert states[name]["Retry"][0]["MaxAttempts"] == 3
+    assert "States.TaskFailed" in states[name]["Retry"][0]["ErrorEquals"]

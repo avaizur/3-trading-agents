@@ -73,9 +73,23 @@ def build_summary(event: dict[str, Any]) -> dict[str, str]:
         f"approval{'s' if len(approvals) != 1 else ''} waiting"
     )
 
+    failure = event.get("failure")
+    partial_stages = [
+        name for name, payload in (("discovery", discovery), ("watch", watch))
+        if payload.get("partial")
+    ]
+    replenishment_errors = any(
+        isinstance(item, dict) and item.get("status") == "ERROR"
+        for item in replenishment_results
+    )
+    status = "FAILED" if failure else "PARTIAL" if partial_stages or replenishment_errors else "SUCCESS"
+    if status != "SUCCESS":
+        subject = f"3 Trading Agents - Daily Commerce Watch {status}"
+
     lines = [
         "3 Trading Agents - Daily Commerce Review",
         "",
+        f"Run status: {status}",
         "SUMMARY",
         f"Products discovered: {discovery.get('discovered', 0)}",
         f"New supplier products imported: {discovery.get('imported', 0)}",
@@ -91,6 +105,14 @@ def build_summary(event: dict[str, Any]) -> dict[str, str]:
         "",
         f"ACTIONABLE APPROVALS: {len(approvals)}",
     ]
+
+    if failure:
+        lines.append(
+            f"Workflow stopped: {failure.get('Error', 'Unknown error')}. "
+            "Later stages were skipped."
+        )
+    for stage in partial_stages:
+        lines.append(f"{stage}: partial completion; remaining products were deferred.")
 
     if approvals:
         for approval in approvals:

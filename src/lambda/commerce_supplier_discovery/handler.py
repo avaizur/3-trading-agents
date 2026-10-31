@@ -25,8 +25,13 @@ def lambda_handler(event, context):
         table_name=table_name,
     )
 
+    progress = {}
+    # Reserve half the Lambda runtime for persistence and response handling.
+    remaining = context.get_remaining_time_in_millis() / 1000 if context else 120
     products = discover_products(
         max_products=max_products,
+        time_budget_seconds=min(60, max(0, remaining - 60)),
+        progress=progress,
     )
 
     result = save_new_products(
@@ -38,6 +43,7 @@ def lambda_handler(event, context):
         "ok": True,
         "supplier": "Go Dropship",
         **result,
+        **progress,
         "products": [
             {
                 "sku": item.sku,
