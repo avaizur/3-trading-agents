@@ -112,7 +112,7 @@ def test_summary_handles_no_approvals():
 
     result = module.lambda_handler(event, None)
 
-    assert result["subject"] == "3 Trading Agents - 0 approvals waiting"
+    assert result["subject"] == "3 Trading Agents - Daily Commerce Watch PARTIAL"
     assert "No new approval links require action today." in result["message"]
 
 
@@ -139,9 +139,10 @@ def test_summary_reports_partial_discovery_and_watch():
     assert "watch: partial completion" in result["message"]
 
 
-def test_summary_success_status():
+def test_summary_missing_stages_is_not_success():
     result = module.build_summary({})
-    assert "Run status: SUCCESS" in result["message"]
+    assert "Run status: PARTIAL" in result["message"]
+    assert result["ok"] is False
 
 
 @pytest.mark.parametrize("reason", [
@@ -183,3 +184,14 @@ def test_workflow_failure_takes_precedence_over_replenishment_error():
     assert "FAILED" in result["subject"]
     assert "Run status: FAILED" in result["message"]
     assert "LIVE-1: WARNING - ERROR: Update failed" in result["message"]
+
+
+def test_success_with_live_listing_keeps_workflow_status():
+    response = module.build_summary({
+        'discovery': {'Payload': {'discovered': 1}},
+        'watch': {'watch': {'watch_counts': {'PASS': 1}}},
+        'replenishment': {'replenishment': {'checked': 1, 'results': [
+            {'sku': 'LIVE', 'status': 'IN_STOCK'}]}},
+    })
+    assert response['ok'] is True
+    assert response['status'] == 'SUCCESS'

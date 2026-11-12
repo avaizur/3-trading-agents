@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 
+from src.commerce.workflow_results import commit_result
+
 from src.commerce.dynamo_storage import DynamoCommerceStore
 from src.commerce.godropship_discovery import (
     discover_products,
@@ -39,8 +41,8 @@ def lambda_handler(event, context):
         products,
     )
 
-    return {
-        "ok": True,
+    response = {
+        "ok": not bool(progress.get("fetch_errors")),
         "supplier": "Go Dropship",
         **result,
         **progress,
@@ -58,3 +60,9 @@ def lambda_handler(event, context):
         "publishing_performed": False,
         "ordering_performed": False,
     }
+
+    if event.get("workflow"):
+        reference = commit_result(store.table, event["run_id"], "discovery", response)
+        return {"ok": response["ok"], "partial": bool(response.get("partial")),
+                "reference": reference}
+    return response

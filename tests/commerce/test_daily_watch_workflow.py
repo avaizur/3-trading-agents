@@ -28,16 +28,18 @@ def states(tmp_path_factory):
 
 
 def test_success_path_reaches_notification(states):
-    name = "DiscoverSupplierProducts"
-    visited = []
-    while True:
-        visited.append(name)
-        state = states[name]
-        if state.get("End"):
-            break
-        name = state["Next"]
-    assert visited == ["DiscoverSupplierProducts", "RunCommerceWatch", "RunReplenishment",
-                       "FormatDailySummary", "SendDailySummary"]
+    assert states["InitializeDailyRun"]["Next"] == "DiscoverSupplierProducts"
+    assert states["DiscoverSupplierProducts"]["Next"] == "RunCommerceWatch"
+    assert states["RunCommerceWatch"]["Next"] == "CheckWatchProgress"
+    assert states["CheckWatchProgress"]["Default"] == "RunReplenishment"
+    assert states["RunReplenishment"]["Next"] == "FormatDailySummary"
+    assert states["FormatDailySummary"]["Next"] == "SendDailySummary"
+    assert states["SendDailySummary"]["ResultPath"] is None
+    assert states["SendDailySummary"]["Next"] == "CheckDailyOutcome"
+    assert states["CheckDailyOutcome"]["Choices"][0]["Next"] == "DailyRunSucceeded"
+    assert states["CheckDailyOutcome"]["Default"] == "DailyRunFailed"
+    assert states["DailyRunFailed"]["Type"] == "Fail"
+    assert states["DailyRunSucceeded"]["Type"] == "Succeed"
 
 
 @pytest.mark.parametrize("name", ["DiscoverSupplierProducts", "RunCommerceWatch", "RunReplenishment"])
@@ -56,10 +58,34 @@ def test_formatter_failure_has_independent_notification(states):
     fallback = states[formatter["Catch"][0]["Next"]]
     assert fallback["Resource"] == "arn:aws:states:::sns:publish"
     assert "Message" in fallback["Parameters"]  # No dependency on formatter output.
-    assert fallback["End"] is True
+    assert fallback["Next"] == "DailyRunFailed"
 
 
 @pytest.mark.parametrize("name", ["SendDailySummary", "SendFallbackSummary"])
 def test_notifications_retry_transient_failures(states, name):
     assert states[name]["Retry"][0]["MaxAttempts"] == 3
     assert "States.TaskFailed" in states[name]["Retry"][0]["ErrorEquals"]
+
+
+def test_watch_continuation_reuses_run_and_passes_cursor(states):
+    choices = states['CheckWatchProgress']['Choices']
+    assert choices[0] == {'Variable': '$.watch.watch.ok', 'BooleanEquals': False, 'Next': 'WatchFailed'}
+    assert choices[1]['Next'] == 'ContinueCommerceWatch'
+    continuation = states['ContinueCommerceWatch']
+    assert continuation['Parameters']['Payload']['cursor.$'] == '$.watch.watch.cursor'
+    assert continuation['Parameters']['Payload']['run_id.$'] == '$.run_id'
+    assert continuation['Next'] == 'CheckWatchProgress'
+    assert continuation['Catch'][0]['Next'] == 'FormatDailySummary'
+    assert states['WatchFailed']['ResultPath'] == '$.failure'
+
+
+@pytest.mark.parametrize('name', ['DiscoverSupplierProducts', 'RunCommerceWatch', 'ContinueCommerceWatch', 'RunReplenishment'])
+def test_all_workflow_tasks_request_bounded_responses(states, name):
+    assert states[name]['Parameters']['Payload']['workflow'] is True
+    assert states[name]['Parameters']['Payload']['run_id.$'] == '$.run_id'
+
+
+def test_sns_success_cannot_erase_stage_failure(states):
+    assert states['SendDailySummary']['ResultPath'] is None
+    assert states['SendFallbackSummary']['Next'] == 'DailyRunFailed'
+    assert states['CheckDailyOutcome']['Default'] == 'DailyRunFailed'

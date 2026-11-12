@@ -1,5 +1,7 @@
 from typing import Union
 
+from src.commerce.compliance import require_compliance_clear
+
 from src.commerce.adapters.marketplace_base import BaseMarketplaceAdapter
 from src.commerce.schemas import (
     DraftReviewStatus,
@@ -82,6 +84,7 @@ class EBayAdapter(BaseMarketplaceAdapter):
         self._require_enabled()
         self.require_human_approval(listing)
 
+        require_compliance_clear(sku=listing.sku)
         listing.status = ListingStatus.ACTIVE
         listing.listing_id = f"EBAY-{listing.sku}"
 

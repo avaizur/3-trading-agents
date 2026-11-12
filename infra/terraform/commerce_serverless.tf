@@ -199,10 +199,16 @@ resource "aws_sfn_state_machine" "commerce_daily_watch" {
   role_arn = aws_iam_role.commerce_step_functions.arn
 
   definition = jsonencode({
-    Comment = "Daily Commerce Watch V2"
-    StartAt = "DiscoverSupplierProducts"
+    Comment        = "Daily Commerce Watch V2"
+    StartAt        = "InitializeDailyRun"
+    TimeoutSeconds = 21600
 
     States = {
+      InitializeDailyRun = {
+        Type       = "Pass"
+        Parameters = { "run_id.$" = "$$.Execution.Name" }
+        Next       = "DiscoverSupplierProducts"
+      }
       DiscoverSupplierProducts = {
         Type     = "Task"
         Resource = "arn:aws:states:::lambda:invoke"
@@ -216,12 +222,15 @@ resource "aws_sfn_state_machine" "commerce_daily_watch" {
         Parameters = {
           FunctionName = "arn:aws:lambda:eu-west-2:${data.aws_caller_identity.commerce_current.account_id}:function:${var.project_name}-commerce-supplier-discovery"
           Payload = {
-            "trigger" = "daily"
+            "trigger"  = "daily"
+            "workflow" = true
+            "run_id.$" = "$.run_id"
           }
         }
 
-        ResultPath = "$.discovery"
-        Next       = "RunCommerceWatch"
+        ResultSelector = { "Payload.$" = "$.Payload" }
+        ResultPath     = "$.discovery"
+        Next           = "RunCommerceWatch"
       }
 
       RunCommerceWatch = {
@@ -237,7 +246,9 @@ resource "aws_sfn_state_machine" "commerce_daily_watch" {
         Parameters = {
           FunctionName = "arn:aws:lambda:eu-west-2:${data.aws_caller_identity.commerce_current.account_id}:function:${var.project_name}-commerce-watch"
           Payload = {
-            "trigger" = "daily"
+            "trigger"  = "daily"
+            "workflow" = true
+            "run_id.$" = "$.run_id"
           }
         }
 
@@ -246,7 +257,38 @@ resource "aws_sfn_state_machine" "commerce_daily_watch" {
         }
 
         ResultPath = "$.watch"
-        Next       = "RunReplenishment"
+        Next       = "CheckWatchProgress"
+      }
+
+      CheckWatchProgress = {
+        Type = "Choice"
+        Choices = [
+          { Variable = "$.watch.watch.ok", BooleanEquals = false, Next = "WatchFailed" },
+          { Variable = "$.watch.watch.partial", BooleanEquals = true, Next = "ContinueCommerceWatch" }
+        ]
+        Default = "RunReplenishment"
+      }
+      WatchFailed = {
+        Type       = "Pass"
+        Result     = { Error = "CommerceWatchIncomplete" }
+        ResultPath = "$.failure"
+        Next       = "FormatDailySummary"
+      }
+      ContinueCommerceWatch = {
+        Type     = "Task"
+        Resource = "arn:aws:states:::lambda:invoke"
+        Parameters = {
+          FunctionName = "arn:aws:lambda:eu-west-2:${data.aws_caller_identity.commerce_current.account_id}:function:${var.project_name}-commerce-watch"
+          Payload = {
+            workflow   = true
+            "run_id.$" = "$.run_id"
+            "cursor.$" = "$.watch.watch.cursor"
+          }
+        }
+        Catch          = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.failure", Next = "FormatDailySummary" }]
+        ResultSelector = { "watch.$" = "$.Payload" }
+        ResultPath     = "$.watch"
+        Next           = "CheckWatchProgress"
       }
 
       RunReplenishment = {
@@ -262,7 +304,9 @@ resource "aws_sfn_state_machine" "commerce_daily_watch" {
         Parameters = {
           FunctionName = "arn:aws:lambda:eu-west-2:${data.aws_caller_identity.commerce_current.account_id}:function:${var.project_name}-commerce-replenishment"
           Payload = {
-            "trigger" = "daily"
+            "trigger"  = "daily"
+            "workflow" = true
+            "run_id.$" = "$.run_id"
           }
         }
 
@@ -320,9 +364,21 @@ resource "aws_sfn_state_machine" "commerce_daily_watch" {
           BackoffRate     = 2
         }]
 
-        End = true
+        ResultPath = null
+        Next       = "CheckDailyOutcome"
       }
 
+      CheckDailyOutcome = {
+        Type    = "Choice"
+        Choices = [{ Variable = "$.summary.summary.ok", BooleanEquals = true, Next = "DailyRunSucceeded" }]
+        Default = "DailyRunFailed"
+      }
+      DailyRunSucceeded = { Type = "Succeed" }
+      DailyRunFailed = {
+        Type  = "Fail"
+        Error = "DailyCommerceIncomplete"
+        Cause = "One or more stages failed or were incomplete; inspect the daily summary."
+      }
       SendFallbackSummary = {
         Type     = "Task"
         Resource = "arn:aws:states:::sns:publish"
@@ -338,7 +394,8 @@ resource "aws_sfn_state_machine" "commerce_daily_watch" {
           BackoffRate     = 2
         }]
 
-        End = true
+        ResultPath = null
+        Next       = "DailyRunFailed"
       }
     }
   })

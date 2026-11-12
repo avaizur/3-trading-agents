@@ -30,6 +30,7 @@ from urllib.parse import parse_qs
 import boto3
 from botocore.exceptions import ClientError
 
+from src.commerce.compliance import require_compliance_clear
 from src.commerce.dynamo_storage import DynamoCommerceStore
 from src.commerce.ebay_inventory_service import (
     load_access_token,
@@ -625,6 +626,8 @@ def lambda_handler(event, context):
                     "Candidate is no longer awaiting review."
                 )
 
+            require_compliance_clear(sku=candidate.sku, table=store.table)
+
             if _get_live_listing(candidate.sku):
                 raise ValueError(
                     "This SKU already has a recorded live eBay listing."
@@ -780,6 +783,8 @@ def lambda_handler(event, context):
                 approval["draft_id"]
             )
 
+            require_compliance_clear(sku=sku, offer_id=offer_id, table=store.table)
+
             if _get_live_listing(sku):
                 raise ValueError(
                     "This SKU is already recorded as LIVE."
@@ -804,6 +809,7 @@ def lambda_handler(event, context):
             )
 
             published = publish_offer(
+                sku=sku,
                 offer_id=offer_id,
                 token=ebay_token,
             )

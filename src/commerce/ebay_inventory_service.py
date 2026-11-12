@@ -23,6 +23,7 @@ from typing import Any
 
 import boto3
 
+from src.commerce.compliance import require_compliance_clear
 from src.commerce.ebay_oauth import refresh_access_token
 from src.commerce.prepare_listing_cli import build_description
 
@@ -195,6 +196,7 @@ def prepare_offer(
     if quantity <= 0:
         raise ValueError("Quantity must be greater than zero.")
 
+    require_compliance_clear(sku=sku)
     validate_listing_facts(facts)
 
     description = build_description(facts)
@@ -337,6 +339,7 @@ def get_offer(
 
 def publish_offer(
     *,
+    sku: str,
     offer_id: str,
     token: str,
 ) -> dict[str, Any]:
@@ -348,6 +351,9 @@ def publish_offer(
     if not offer_id.strip():
         raise ValueError("Offer ID is required.")
 
+    if not sku.strip():
+        raise ValueError("SKU is required for compliance verification.")
+    require_compliance_clear(sku=sku, offer_id=offer_id)
     result = _request(
         "POST",
         f"/offer/{urllib.parse.quote(offer_id, safe='')}/publish",
@@ -392,6 +398,7 @@ def update_live_quantity(
     if quantity < 0:
         raise ValueError("Quantity cannot be negative.")
 
+    require_compliance_clear(sku=sku, offer_id=offer_id)
     payload = {
         "requests": [
             {

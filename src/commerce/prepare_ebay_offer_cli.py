@@ -19,6 +19,7 @@ from pathlib import Path
 
 import boto3
 
+from src.commerce.compliance import require_compliance_clear
 from src.commerce.ebay_oauth import refresh_access_token
 from src.commerce.prepare_listing_cli import build_description
 
@@ -138,6 +139,8 @@ def main() -> int:
             "BLOCKED: missing verified facts: "
             + ", ".join(missing)
         )
+
+    require_compliance_clear(sku=args.sku)
 
     token = _load_token(
         secret_id=args.secret_id,

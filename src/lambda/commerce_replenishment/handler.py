@@ -4,6 +4,7 @@ import os
 from datetime import datetime, timezone
 from decimal import Decimal
 
+from src.commerce.compliance import ComplianceBlocked, require_compliance_clear
 from src.commerce.dynamo_storage import DynamoCommerceStore
 from src.commerce.adapters.registry import get_supplier_adapter
 from src.commerce.ebay_inventory_service import (
@@ -19,6 +20,7 @@ from src.commerce.live_market_refresh import (
     refresh_product_market,
 )
 from src.commerce.replenishment import evaluate_replenishment
+from src.commerce.workflow_results import commit_result
 
 
 def _now() -> str:
@@ -97,14 +99,17 @@ def lambda_handler(event, context):
         region_name=region,
     )
 
-    response = store.table.scan(
-        FilterExpression="entity_type = :entity_type",
-        ExpressionAttributeValues={
-            ":entity_type": "EBAY_LIVE_LISTING",
-        },
-    )
-
-    live_listings = response.get("Items", [])
+    scan_kwargs = {
+        "FilterExpression": "entity_type = :entity_type",
+        "ExpressionAttributeValues": {":entity_type": "EBAY_LIVE_LISTING"},
+    }
+    live_listings = []
+    while True:
+        response = store.table.scan(**scan_kwargs)
+        live_listings.extend(response.get("Items", []))
+        if not response.get("LastEvaluatedKey"):
+            break
+        scan_kwargs["ExclusiveStartKey"] = response["LastEvaluatedKey"]
 
     ebay_market_adapter = None
     ebay_token = None
@@ -131,6 +136,17 @@ def lambda_handler(event, context):
                 result=result,
                 results=results,
             )
+            continue
+
+        try:
+            require_compliance_clear(
+                sku=sku, offer_id=offer_id,
+                listing_id=str(live.get("listing_id") or ""), table=store.table,
+            )
+        except ComplianceBlocked as exc:
+            result["status"] = "COMPLIANCE_BLOCKED"
+            result["reason"] = str(exc)
+            _record_result(store=store, live=live, result=result, results=results)
             continue
 
         product = store.get_supplier_backed_product(
@@ -222,8 +238,9 @@ def lambda_handler(event, context):
                     (offer or {}).get("status", "")
                 ).upper()
 
-                if offer_status != "PUBLISHED":
+                if offer_status != "PUBLISHED" and not dry_run:
                     republished = publish_offer(
+                        sku=sku,
                         offer_id=offer_id,
                         token=ebay_token,
                     )
@@ -357,8 +374,9 @@ def lambda_handler(event, context):
                     str((offer or {}).get("status", "")).upper()
                 )
 
-                if offer_status != "PUBLISHED":
+                if offer_status != "PUBLISHED" and not dry_run:
                     republished = publish_offer(
+                        sku=sku,
                         offer_id=offer_id,
                         token=ebay_token,
                     )
@@ -393,10 +411,15 @@ def lambda_handler(event, context):
             results=results,
         )
 
-    return {
-        "ok": True,
+    response = {
+        "ok": not any(r.get("status") == "ERROR" for r in results),
         "checked": len(live_listings),
         "results": results,
         "supplier_ordering_performed": False,
         "dry_run": dry_run,
     }
+
+    if event.get("workflow"):
+        reference = commit_result(store.table, event["run_id"], "replenishment", response)
+        return {"ok": response["ok"], "reference": reference}
+    return response

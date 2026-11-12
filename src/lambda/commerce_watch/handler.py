@@ -39,6 +39,7 @@ from src.commerce.approval_service import (
     find_active_candidate_approval,
 )
 from src.commerce.listing_facts_store import ListingFactsStore
+from src.commerce.workflow_results import commit_result
 from src.commerce.dynamo_storage import DynamoCommerceStore
 from src.commerce.live_market_refresh import (
     load_ebay_adapter,
@@ -172,6 +173,7 @@ def _to_dynamo(value):
 
 
 def lambda_handler(event, context):
+    event = event or {}
     now = _utc_now()
     run_id = uuid4().hex[:12]
     watch_run_id = f"WATCH#{run_id}"
@@ -194,7 +196,12 @@ def lambda_handler(event, context):
 
     pipeline = ThreeAgentPipeline(db=store)
 
-    products = store.list_supplier_backed_products()
+    products = sorted(store.list_supplier_backed_products(),
+                      key=lambda p: (p.supplier_name, p.supplier_sku))
+    cursor = event.get("cursor")
+    if event.get("workflow") and cursor:
+        products = [p for p in products if [p.supplier_name, p.supplier_sku] > cursor]
+
 
     supplier_counts = Counter()
     watch_counts = Counter()
@@ -205,8 +212,9 @@ def lambda_handler(event, context):
     adapter = None
 
     partial = False
+    next_cursor = cursor
     for product in products:
-        if _time_low(context):
+        if _time_low(context) or (event.get("workflow") and len(decisions) >= 10):
             partial = True
             break
         supplier_counts[product.supplier_name] += 1
@@ -269,7 +277,7 @@ def lambda_handler(event, context):
                 initial_reason,
             )
 
-        if _time_low(context):
+        if _time_low(context) or (event.get("workflow") and len(decisions) >= 10):
             partial = True
             break
 
@@ -308,7 +316,7 @@ def lambda_handler(event, context):
                 # alter the candidate lifecycle on this run.
                 approval_lookup_failed = True
 
-        if _time_low(context):
+        if _time_low(context) or (event.get("workflow") and len(decisions) >= 10):
             partial = True
             break
 
@@ -487,7 +495,7 @@ def lambda_handler(event, context):
                     persist_history=True,
                 )
 
-                if _time_low(context):
+                if _time_low(context) or (event.get("workflow") and len(decisions) >= 10):
                     partial = True
                     break
 
@@ -624,6 +632,7 @@ def lambda_handler(event, context):
                                 ] = approval["review_url"]
 
                         except Exception as approval_exc:
+                            pipeline_counts["APPROVAL_ERROR"] += 1
                             pipeline_evidence[
                                 "approval_request_created"
                             ] = False
@@ -677,16 +686,23 @@ def lambda_handler(event, context):
             }
         )
 
+        next_cursor = [product.supplier_name, product.supplier_sku]
+
     human_approval_required = any(
         decision.get("pipeline", {}).get("human_approval_required") is True
         for decision in decisions
     )
 
+    # A reserve check can stop midway through a product; only completed
+    # decisions count as processed business outcomes.
+    watch_counts = Counter(d["watch_status"] for d in decisions)
+    supplier_counts = Counter(d["supplier_name"] for d in decisions)
     summary = {
         "watch_run_id": watch_run_id,
         "started_at": now.isoformat(),
         "product_count": len(products),
         "processed_product_count": len(decisions),
+        "cursor": next_cursor,
         "partial": partial,
         "stop_reason": "LOW_REMAINING_EXECUTION_TIME" if partial else None,
         "supplier_counts": dict(supplier_counts),
@@ -701,6 +717,13 @@ def lambda_handler(event, context):
         },
         "human_approval_required": human_approval_required,
     }
+
+    if event.get("workflow"):
+        reference = commit_result(store.table, event["run_id"], "watch", summary)
+        errors = refresh_counts.get("ERROR", 0) + sum(v for k, v in pipeline_counts.items() if "ERROR" in k)
+        stalled = partial and not decisions
+        return {"ok": not bool(errors) and not stalled, "partial": partial,
+                "cursor": next_cursor, "reference": reference}
 
     store.table.put_item(
         Item=_to_dynamo(

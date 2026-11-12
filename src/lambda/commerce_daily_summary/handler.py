@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 from typing import Any
+from collections import Counter
+import os
+
+from src.commerce.dynamo_storage import DynamoCommerceStore
+from src.commerce.workflow_results import load_stage
 
 
 def _payload(event: dict[str, Any], *path: str) -> dict[str, Any]:
@@ -28,7 +33,7 @@ def _margin(value: Any) -> str:
         return "n/a"
 
 
-def build_summary(event: dict[str, Any]) -> dict[str, str]:
+def build_summary(event: dict[str, Any]) -> dict[str, Any]:
     discovery = _payload(event, "discovery", "Payload")
     watch = _payload(event, "watch", "watch")
     replenishment = _payload(event, "replenishment", "replenishment")
@@ -65,7 +70,7 @@ def build_summary(event: dict[str, Any]) -> dict[str, str]:
         item
         for item in replenishment_results
         if isinstance(item, dict)
-        and item.get("status") in {"BLOCKED", "ERROR"}
+        and item.get("status") in {"BLOCKED", "ERROR", "COMPLIANCE_BLOCKED"}
     ]
 
     subject = (
@@ -82,7 +87,14 @@ def build_summary(event: dict[str, Any]) -> dict[str, str]:
         isinstance(item, dict) and item.get("status") == "ERROR"
         for item in replenishment_results
     )
-    status = "FAILED" if failure else "PARTIAL" if partial_stages or replenishment_errors else "SUCCESS"
+    stage_errors = (discovery.get("fetch_errors", 0)
+                    or (watch.get("refresh_counts") or {}).get("ERROR", 0)
+                    or any("ERROR" in key and value for key, value in pipeline_counts.items())
+                    or any((d.get("pipeline") or {}).get("error") for d in decisions))
+    missing = [name for name, payload in (("discovery", discovery), ("watch", watch),
+                                          ("replenishment", replenishment)) if not payload]
+    explicit_failure = any(p.get("ok") is False for p in (discovery, watch, replenishment))
+    status = "FAILED" if failure or stage_errors or explicit_failure else "PARTIAL" if partial_stages or replenishment_errors or missing else "SUCCESS"
     if status != "SUCCESS":
         subject = f"3 Trading Agents - Daily Commerce Watch {status}"
 
@@ -106,6 +118,9 @@ def build_summary(event: dict[str, Any]) -> dict[str, str]:
         f"ACTIONABLE APPROVALS: {len(approvals)}",
     ]
 
+    lines.append("Missing/skipped stages: " + (", ".join(missing) if missing else "none"))
+    lines.append(f"Discovery fetch errors: {discovery.get('fetch_errors', 0)}")
+    lines.append(f"Watch refresh errors: {(watch.get('refresh_counts') or {}).get('ERROR', 0)}")
     if failure:
         lines.append(
             f"Workflow stopped: {failure.get('Error', 'Unknown error')}. "
@@ -143,22 +158,22 @@ def build_summary(event: dict[str, Any]) -> dict[str, str]:
         if not isinstance(item, dict):
             continue
 
-        status = item.get("status", "UNKNOWN")
+        item_status = item.get("status", "UNKNOWN")
         sku = item.get("sku", "UNKNOWN")
 
-        if status == "IN_STOCK":
+        if item_status == "IN_STOCK":
             lines.append(f"{sku}: In stock")
-        elif status in {"BLOCKED", "ERROR"}:
+        elif item_status in {"BLOCKED", "ERROR", "COMPLIANCE_BLOCKED"}:
             lines.append(
-                f"{sku}: WARNING - {status}: "
+                f"{sku}: WARNING - {item_status}: "
                 f"{item.get('reason', 'No reason supplied')}"
             )
-        elif status == "DRY_RUN_REPLENISH":
+        elif item_status == "DRY_RUN_REPLENISH":
             lines.append(f"{sku}: Would replenish after safety checks")
         elif item.get("replenished"):
             lines.append(f"{sku}: Replenished safely to quantity 1")
         else:
-            lines.append(f"{sku}: {status}")
+            lines.append(f"{sku}: {item_status}")
 
     lines.extend(
         [
@@ -184,9 +199,44 @@ def build_summary(event: dict[str, Any]) -> dict[str, str]:
     return {
         "subject": subject,
         "message": "\n".join(lines),
+        "ok": status == "SUCCESS",
+        "status": status,
     }
 
 
-def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, str]:
+def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     del context
-    return build_summary(event)
+    if event.get("run_id"):
+        table = DynamoCommerceStore(table_name=os.environ["COMMERCE_TABLE_NAME"]).table
+        discovery_batches = load_stage(table, event["run_id"], "discovery")
+        watch_batches = load_stage(table, event["run_id"], "watch")
+        replenishment_batches = load_stage(table, event["run_id"], "replenishment")
+        # Commit UUIDs are unordered: final completion is the batch with partial=False.
+        watch = {}
+        if watch_batches:
+            watch = {"partial": not any(not b.get("partial") for b in watch_batches),
+                     "decisions": [d for b in watch_batches for d in b.get("decisions", [])]}
+            for field in ("watch_counts", "pipeline_counts", "refresh_counts"):
+                counts = Counter()
+                for batch in watch_batches:
+                    counts.update(batch.get(field, {}))
+                watch[field] = dict(counts)
+        event = {**event,
+                 "discovery": {"Payload": discovery_batches[-1] if discovery_batches else {}},
+                 "watch": {"watch": watch},
+                 "replenishment": {"replenishment": replenishment_batches[-1] if replenishment_batches else {}}}
+    response = build_summary(event)
+    if event.get("run_id"):
+        response["message"] += "\nDetailed results: DAILY_RUN#" + event["run_id"]
+    # SNS and Step Functions both have 256 KiB limits. Never split a review URL.
+    if len(response["message"].encode("utf-8")) > 48000:
+        lines = response["message"].splitlines()
+        kept = []
+        size = 0
+        for line in lines:
+            if size + len(line.encode("utf-8")) + 1 > 46000:
+                break
+            kept.append(line)
+            size += len(line.encode("utf-8")) + 1
+        response["message"] = "\n".join(kept) + "\nEmail detail truncated; inspect DAILY_RUN#" + str(event.get("run_id", "unknown"))
+    return response

@@ -1,6 +1,23 @@
 import pytest
 
 import src.commerce.ebay_inventory_service as service
+from src.commerce import compliance
+from types import SimpleNamespace
+
+
+@pytest.fixture(autouse=True)
+def unrelated_verified_quarantine(monkeypatch):
+    record = compliance.block_record([{
+        "listing_id": compliance.REMOVED_ITEM_ID,
+        "sku": "QUARANTINED", "offer_id": "QUARANTINED-OFFER",
+    }])
+    class Table:
+        def scan(self, **kwargs):
+            return {"Items": [record]}
+    monkeypatch.setenv("COMMERCE_TABLE_NAME", "test")
+    monkeypatch.setattr(compliance, "DynamoCommerceStore",
+                        lambda **kwargs: SimpleNamespace(table=Table()))
+
 
 
 def test_update_live_quantity_calls_bulk_endpoint(monkeypatch):

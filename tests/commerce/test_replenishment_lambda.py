@@ -30,6 +30,12 @@ def test_replenishment_refreshes_supplier_cost_and_stock(monkeypatch):
 
     class FakeTable:
         def scan(self, **kwargs):
+            if kwargs.get("ConsistentRead"):
+                from src.commerce.compliance import block_record, REMOVED_ITEM_ID
+                return {"Items": [block_record([{
+                    "listing_id": REMOVED_ITEM_ID, "sku": "QUARANTINED",
+                    "offer_id": "QUARANTINED-OFFER",
+                }])]}
             return {
                 "Items": [
                     {
@@ -134,6 +140,7 @@ def test_replenishment_refreshes_supplier_cost_and_stock(monkeypatch):
     assert result["results"][0]["republished"] is True
     assert publish_calls == [
         {
+            "sku": "SKU-1",
             "offer_id": "OFFER-1",
             "token": "TOKEN",
         }

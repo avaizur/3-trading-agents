@@ -87,7 +87,7 @@ def _build_fake_store(products: list[SupplierBackedProduct]):
     return store
 
 
-def _run_handler(store):
+def _run_handler(store, event=None, context=None):
     """Invoke lambda_handler with the given store, suppressing real eBay calls."""
     with (
         patch.dict(os.environ, {"COMMERCE_TABLE_NAME": "test-table"}),
@@ -103,7 +103,7 @@ def _run_handler(store):
             return_value=None,
         ),
     ):
-        return _handler_mod.lambda_handler({}, None)
+        return _handler_mod.lambda_handler(event or {}, context)
 
 
 # ---------------------------------------------------------------------------
@@ -678,3 +678,29 @@ class TestAsyncListingFacts:
             with pytest.raises(RuntimeError):
                 _handler_mod._request_listing_facts(table, _make_pass_product(), "facts", "eu-west-2")
         client.assert_not_called()
+
+
+def test_workflow_continues_from_budget_cursor_without_reprocessing():
+    products = [_make_pending_product(f"SKU-{i:02d}") for i in range(4)]
+    store = _build_fake_store(products)
+    with patch.object(_handler_mod, "_time_low", side_effect=[False] * 6 + [True]):
+        first = _run_handler(store, {"workflow": True, "run_id": "daily"})
+    assert first["partial"] is True
+    assert first["cursor"] == ["Go Dropship", "SKU-01"]
+    assert "decisions" not in first
+    second = _run_handler(store, {"workflow": True, "run_id": "daily", "cursor": first["cursor"]})
+    assert second["partial"] is False
+    assert second["cursor"] == ["Go Dropship", "SKU-03"]
+    from src.commerce.workflow_results import load_result
+    original = store.table.get_item
+    store.table.get_item = lambda Key, **kw: original(Key=Key)
+    decisions = load_result(store.table, first["reference"])["decisions"] + load_result(store.table, second["reference"])["decisions"]
+    assert sorted(d["supplier_sku"] for d in decisions) == [p.supplier_sku for p in products]
+
+
+def test_workflow_stalled_continuation_is_not_success():
+    store = _build_fake_store([_make_pending_product()])
+    with patch.object(_handler_mod, "_time_low", return_value=True):
+        result = _run_handler(store, {"workflow": True, "run_id": "daily"})
+    assert result["ok"] is False
+    assert result["partial"] is True

@@ -109,7 +109,7 @@ def test_discovery_returns_collected_products_when_budget_expires(monkeypatch):
     )
     assert products == [product]
     assert len(calls) == 4  # Three source pages and one product; no extra fetch.
-    assert progress == {"partial": True, "stop_reason": "DISCOVERY_TIME_BUDGET"}
+    assert progress == {"partial": True, "stop_reason": "DISCOVERY_TIME_BUDGET", "fetch_errors": 0, "source_pages_fetched": 3}
 
 
 def test_discovery_completed_batch_is_not_partial(monkeypatch):
@@ -119,7 +119,7 @@ def test_discovery_completed_batch_is_not_partial(monkeypatch):
     monkeypatch.setattr(discovery, "_product_links", lambda _: [])
     progress = {}
     assert discovery.discover_products(progress=progress) == []
-    assert progress == {"partial": False, "stop_reason": None}
+    assert progress == {"partial": False, "stop_reason": None, "fetch_errors": 0, "source_pages_fetched": 3}
 
 
 def test_discovery_exhausted_budget_does_not_fetch(monkeypatch):

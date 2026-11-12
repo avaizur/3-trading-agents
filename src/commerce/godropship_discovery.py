@@ -326,7 +326,7 @@ def discover_products(
 
     deadline = time.monotonic() + time_budget_seconds
     if progress is not None:
-        progress.update(partial=False, stop_reason=None)
+        progress.update(partial=False, stop_reason=None, fetch_errors=0, source_pages_fetched=0)
 
     def budget_exhausted():
         # Leave room for one bounded fetch and the inter-request pause.
@@ -343,8 +343,15 @@ def discover_products(
             break
         try:
             page = _fetch(source_url)
+            if is_robot_verification_page(page):
+                raise ValueError("Supplier robot verification")
         except Exception:
+            if progress is not None:
+                progress["fetch_errors"] += 1
+                progress.update(partial=True, stop_reason="DISCOVERY_FETCH_ERRORS")
             continue
+        if progress is not None:
+            progress["source_pages_fetched"] += 1
 
         for link in _product_links(page):
             if link not in seen_links:
@@ -363,8 +370,13 @@ def discover_products(
 
         try:
             page = _fetch(link)
+            if is_robot_verification_page(page):
+                raise ValueError("Supplier robot verification")
             product = _parse_product_page(link, page)
         except Exception:
+            if progress is not None:
+                progress["fetch_errors"] += 1
+                progress.update(partial=True, stop_reason="DISCOVERY_FETCH_ERRORS")
             product = None
 
         if product and product.sku not in seen_skus:
