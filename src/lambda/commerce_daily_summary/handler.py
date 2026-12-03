@@ -79,6 +79,7 @@ def build_summary(event: dict[str, Any]) -> dict[str, Any]:
     )
 
     failure = event.get("failure")
+    replenishment_failure = event.get("replenishment_failure")
     partial_stages = [
         name for name, payload in (("discovery", discovery), ("watch", watch))
         if payload.get("partial")
@@ -94,7 +95,7 @@ def build_summary(event: dict[str, Any]) -> dict[str, Any]:
     missing = [name for name, payload in (("discovery", discovery), ("watch", watch),
                                           ("replenishment", replenishment)) if not payload]
     explicit_failure = any(p.get("ok") is False for p in (discovery, watch, replenishment))
-    status = "FAILED" if failure or stage_errors or explicit_failure else "PARTIAL" if partial_stages or replenishment_errors or missing else "SUCCESS"
+    status = "FAILED" if failure or replenishment_failure or stage_errors or explicit_failure else "PARTIAL" if partial_stages or replenishment_errors or missing else "SUCCESS"
     if status != "SUCCESS":
         subject = f"3 Trading Agents - Daily Commerce Watch {status}"
 
@@ -123,8 +124,11 @@ def build_summary(event: dict[str, Any]) -> dict[str, Any]:
     lines.append(f"Watch refresh errors: {(watch.get('refresh_counts') or {}).get('ERROR', 0)}")
     if failure:
         lines.append(
-            f"Workflow stopped: {failure.get('Error', 'Unknown error')}. "
-            "Later stages were skipped."
+            f"Upstream workflow stage failed: {failure.get('Error', 'Unknown error')}."
+        )
+    if replenishment_failure:
+        lines.append(
+            f"Live listing monitoring failed: {replenishment_failure.get('Error', 'Unknown error')}."
         )
     for stage in partial_stages:
         lines.append(f"{stage}: partial completion; remaining products were deferred.")
@@ -168,6 +172,10 @@ def build_summary(event: dict[str, Any]) -> dict[str, Any]:
                 f"{sku}: WARNING - {item_status}: "
                 f"{item.get('reason', 'No reason supplied')}"
             )
+        elif item_status == "STOCK_PROTECTED":
+            lines.append(f"{sku}: eBay quantity set to zero. {item.get('reason', '')}")
+        elif item_status == "DRY_RUN_STOCK_PROTECTION":
+            lines.append(f"{sku}: Would set eBay quantity to zero. {item.get('reason', '')}")
         elif item_status == "DRY_RUN_REPLENISH":
             lines.append(f"{sku}: Would replenish after safety checks")
         elif item.get("replenished"):

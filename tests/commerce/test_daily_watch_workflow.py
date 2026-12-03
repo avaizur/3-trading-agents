@@ -42,13 +42,27 @@ def test_success_path_reaches_notification(states):
     assert states["DailyRunSucceeded"]["Type"] == "Succeed"
 
 
-@pytest.mark.parametrize("name", ["DiscoverSupplierProducts", "RunCommerceWatch", "RunReplenishment"])
-def test_business_failure_preserves_results_and_reaches_summary(states, name):
+@pytest.mark.parametrize("name", [
+    "DiscoverSupplierProducts", "RunCommerceWatch", "ContinueCommerceWatch",
+])
+def test_upstream_task_failure_preserves_stock_protection(states, name):
     state = states[name]
-    assert "Retry" not in state  # Do not repeat marketplace side effects.
-    assert state["Catch"] == [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.failure",
-                               "Next": "FormatDailySummary"}]
-    assert states[state["Catch"][0]["Next"]]["Next"] == "SendDailySummary"
+    assert "Retry" not in state
+    assert state["Catch"] == [{
+        "ErrorEquals": ["States.ALL"],
+        "ResultPath": "$.failure",
+        "Next": "RunReplenishment",
+    }]
+
+
+def test_replenishment_failure_reaches_summary_without_overwriting_upstream_error(states):
+    state = states["RunReplenishment"]
+    assert "Retry" not in state
+    assert state["Catch"] == [{
+        "ErrorEquals": ["States.ALL"],
+        "ResultPath": "$.replenishment_failure",
+        "Next": "FormatDailySummary",
+    }]
 
 
 def test_formatter_failure_has_independent_notification(states):
@@ -75,8 +89,8 @@ def test_watch_continuation_reuses_run_and_passes_cursor(states):
     assert continuation['Parameters']['Payload']['cursor.$'] == '$.watch.watch.cursor'
     assert continuation['Parameters']['Payload']['run_id.$'] == '$.run_id'
     assert continuation['Next'] == 'CheckWatchProgress'
-    assert continuation['Catch'][0]['Next'] == 'FormatDailySummary'
     assert states['WatchFailed']['ResultPath'] == '$.failure'
+    assert states['WatchFailed']['Next'] == 'RunReplenishment'
 
 
 @pytest.mark.parametrize('name', ['DiscoverSupplierProducts', 'RunCommerceWatch', 'ContinueCommerceWatch', 'RunReplenishment'])

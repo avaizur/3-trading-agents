@@ -104,7 +104,7 @@ def test_ebay_adapter_requires_human_approval_for_publishing():
     assert "Human approval is required" in str(excinfo.value)
 
 
-def test_ebay_adapter_publishes_approved_listing():
+def test_ebay_adapter_publishes_approved_listing(verified_quarantine):
     ebay = EBayAdapter()
 
     approved_draft = SellerListingDraft(

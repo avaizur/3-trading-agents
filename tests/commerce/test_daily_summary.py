@@ -124,7 +124,7 @@ def test_summary_reports_failure_and_retains_completed_results():
     assert "FAILED" in result["subject"]
     assert "Run status: FAILED" in result["message"]
     assert "States.Timeout" in result["message"]
-    assert "Later stages were skipped" in result["message"]
+    assert "Upstream workflow stage failed" in result["message"]
     assert "Products discovered: 7" in result["message"]
     assert "internal details" not in result["message"]
 
@@ -195,3 +195,26 @@ def test_success_with_live_listing_keeps_workflow_status():
     })
     assert response['ok'] is True
     assert response['status'] == 'SUCCESS'
+
+
+def test_summary_reports_stock_protection_after_upstream_failure():
+    result = module.build_summary({
+        "failure": {"Error": "CommerceWatchIncomplete"},
+        "replenishment": {"replenishment": {"checked": 1, "results": [{
+            "sku": "GEM-76735",
+            "status": "STOCK_PROTECTED",
+            "reason": "Supplier stock is unavailable.",
+        }]}},
+    })
+    assert result["status"] == "FAILED"
+    assert "GEM-76735: eBay quantity set to zero." in result["message"]
+
+
+def test_summary_reports_both_task_failures():
+    result = module.build_summary({
+        "failure": {"Error": "UpstreamError"},
+        "replenishment_failure": {"Error": "ProtectionError"},
+    })
+    assert result["status"] == "FAILED"
+    assert "UpstreamError" in result["message"]
+    assert "ProtectionError" in result["message"]

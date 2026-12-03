@@ -149,69 +149,39 @@ def lambda_handler(event, context):
             _record_result(store=store, live=live, result=result, results=results)
             continue
 
-        product = store.get_supplier_backed_product(
-            "Go Dropship",
-            sku,
-        )
-
-        if product is None:
-            result["status"] = "BLOCKED"
-            result["reason"] = "Supplier product was not found."
-            _record_result(
-                store=store,
-                live=live,
-                result=result,
-                results=results,
-            )
-            continue
-
+        stock_block_reason = None
         try:
-            supplier_adapter = get_supplier_adapter(
-                "Go Dropship",
-                store=store,
-            )
+            product = store.get_supplier_backed_product("Go Dropship", sku)
+            if product is None:
+                stock_block_reason = "Supplier product was not found."
+            else:
+                supplier_adapter = get_supplier_adapter("Go Dropship", store=store)
+                fresh_supplier = supplier_adapter.refresh_product(sku)
+                if fresh_supplier is None:
+                    stock_block_reason = "Fresh supplier stock could not be verified."
+                else:
+                    product.supplier_cost = fresh_supplier.cost
+                    product.supplier_stock = fresh_supplier.inventory_count
+                    if fresh_supplier.supplier_url:
+                        product.source_url = fresh_supplier.supplier_url
 
-            fresh_supplier = supplier_adapter.refresh_product(sku)
-
-            if fresh_supplier is None:
-                raise ValueError(
-                    "Unable to refresh supplier product."
-                )
-
-            product.supplier_cost = fresh_supplier.cost
-            product.supplier_stock = fresh_supplier.inventory_count
-
-            if fresh_supplier.supplier_url:
-                product.source_url = fresh_supplier.supplier_url
-
-            store.save_supplier_backed_product(product)
-
-            result["supplier_cost"] = product.supplier_cost
-            result["supplier_stock"] = product.supplier_stock
-
+                    store.save_supplier_backed_product(product)
+                    result["supplier_cost"] = product.supplier_cost
+                    result["supplier_stock"] = product.supplier_stock
+                    if product.supplier_stock is None:
+                        stock_block_reason = "Fresh supplier stock could not be verified."
+                    elif product.supplier_stock <= 0:
+                        stock_block_reason = "Supplier stock is unavailable."
         except Exception as exc:
-            result["status"] = "BLOCKED"
-            result["reason"] = (
-                "Fresh supplier check failed: "
-                f"{type(exc).__name__}"
-            )
-            _record_result(
-                store=store,
-                live=live,
-                result=result,
-                results=results,
-            )
-            continue
+            stock_block_reason = f"Fresh supplier check failed: {type(exc).__name__}."
 
-        if product.supplier_stock is None or product.supplier_stock <= 0:
-            result["status"] = "BLOCKED"
-            result["reason"] = "Supplier stock is unavailable."
-            _record_result(
-                store=store,
-                live=live,
-                result=result,
-                results=results,
+        if stock_block_reason and dry_run:
+            result.update(
+                status="DRY_RUN_STOCK_PROTECTION",
+                reason=stock_block_reason,
+                target_quantity=0,
             )
+            _record_result(store=store, live=live, result=result, results=results)
             continue
 
         try:
@@ -221,11 +191,37 @@ def lambda_handler(event, context):
                     region=region,
                 )
 
-            current_quantity = get_inventory_quantity(
-                sku=sku,
-                token=ebay_token,
-            )
+            if stock_block_reason:
+                update_live_quantity(
+                    sku=sku,
+                    offer_id=offer_id,
+                    quantity=0,
+                    token=ebay_token,
+                )
+                result.update(
+                    status="STOCK_PROTECTED",
+                    reason=stock_block_reason,
+                    target_quantity=0,
+                )
+            else:
+                current_quantity = get_inventory_quantity(sku=sku, token=ebay_token)
 
+        except Exception as exc:
+            safe_detail = str(exc) if isinstance(exc, EBayInventoryError) else type(exc).__name__
+            result["status"] = "ERROR"
+            if stock_block_reason:
+                result["reason"] = f"{stock_block_reason} eBay quantity update to zero failed: {safe_detail}"
+            else:
+                result["reason"] = f"Unable to read current eBay quantity: {safe_detail}"
+            print(result["reason"])
+            _record_result(store=store, live=live, result=result, results=results)
+            continue
+
+        if stock_block_reason:
+            _record_result(store=store, live=live, result=result, results=results)
+            continue
+
+        try:
             result["current_quantity"] = current_quantity
 
             if current_quantity > 0:

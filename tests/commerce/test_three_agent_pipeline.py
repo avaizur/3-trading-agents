@@ -316,7 +316,9 @@ def test_history_persistence(tmp_path, pet_pass_product, go_dropship_rules):
     assert loaded_outcome.realized_net_profit == 47.04
 
 
-def test_human_gate_and_no_auto_publish(tmp_path, pet_pass_product, go_dropship_rules):
+def test_human_gate_and_no_auto_publish(
+    tmp_path, pet_pass_product, go_dropship_rules, verified_quarantine
+):
     db_path = str(tmp_path / "commerce.db")
     db = CommerceDatabase(db_path)
     db.save_supplier_policy_rules(go_dropship_rules)

@@ -216,7 +216,7 @@ resource "aws_sfn_state_machine" "commerce_daily_watch" {
         Catch = [{
           ErrorEquals = ["States.ALL"]
           ResultPath  = "$.failure"
-          Next        = "FormatDailySummary"
+          Next        = "RunReplenishment"
         }]
 
         Parameters = {
@@ -240,7 +240,7 @@ resource "aws_sfn_state_machine" "commerce_daily_watch" {
         Catch = [{
           ErrorEquals = ["States.ALL"]
           ResultPath  = "$.failure"
-          Next        = "FormatDailySummary"
+          Next        = "RunReplenishment"
         }]
 
         Parameters = {
@@ -272,7 +272,7 @@ resource "aws_sfn_state_machine" "commerce_daily_watch" {
         Type       = "Pass"
         Result     = { Error = "CommerceWatchIncomplete" }
         ResultPath = "$.failure"
-        Next       = "FormatDailySummary"
+        Next       = "RunReplenishment"
       }
       ContinueCommerceWatch = {
         Type     = "Task"
@@ -285,7 +285,7 @@ resource "aws_sfn_state_machine" "commerce_daily_watch" {
             "cursor.$" = "$.watch.watch.cursor"
           }
         }
-        Catch          = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.failure", Next = "FormatDailySummary" }]
+        Catch          = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.failure", Next = "RunReplenishment" }]
         ResultSelector = { "watch.$" = "$.Payload" }
         ResultPath     = "$.watch"
         Next           = "CheckWatchProgress"
@@ -297,7 +297,7 @@ resource "aws_sfn_state_machine" "commerce_daily_watch" {
 
         Catch = [{
           ErrorEquals = ["States.ALL"]
-          ResultPath  = "$.failure"
+          ResultPath  = "$.replenishment_failure"
           Next        = "FormatDailySummary"
         }]
 
@@ -816,8 +816,15 @@ resource "aws_lambda_function" "commerce_daily_summary" {
   timeout     = 30
   memory_size = 128
 
+  environment {
+    variables = {
+      COMMERCE_TABLE_NAME = aws_dynamodb_table.commerce.name
+    }
+  }
+
   depends_on = [
-    aws_iam_role_policy_attachment.commerce_lambda_basic
+    aws_iam_role_policy_attachment.commerce_lambda_basic,
+    aws_iam_role_policy.commerce_dynamodb
   ]
 
   tags = {
